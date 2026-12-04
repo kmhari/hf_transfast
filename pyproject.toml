@@ -1,6 +1,6 @@
 [project]
 name = "hf-transfast"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast Hugging Face repo downloads via aria2c"
 readme = "README.md"
 authors = [

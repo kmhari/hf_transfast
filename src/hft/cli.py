@@ -1,10 +1,10 @@
 """hft: download Hugging Face repos with aria2c, into the HF cache layout or a plain dir."""
-import argparse, hashlib, json, os, secrets, shutil, signal, socket, subprocess, sys, time
-import urllib.request
+import argparse, hashlib, json, os, re, secrets, shutil, signal, socket, subprocess, sys, time
+import urllib.error, urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from huggingface_hub import HfApi, constants, get_hf_file_metadata, get_token, hf_hub_url
+from huggingface_hub import DatasetCard, HfApi, constants, get_hf_file_metadata, get_token, hf_hub_url
 from huggingface_hub.errors import HfHubHTTPError, RepositoryNotFoundError
 from huggingface_hub.file_download import _cache_commit_hash_for_specific_revision, repo_folder_name
 from huggingface_hub.utils import filter_repo_objects
@@ -47,9 +47,74 @@ def tune(sizes: list[int]) -> tuple[int, int]:
     return 16, min(n, 3)     # few big files: parallelise within a file
 
 
-def build_entries(info, repo_id, repo_type, revision, include, exclude, out: Path | None) -> list[Entry]:
-    sibs = list(filter_repo_objects(info.siblings or [], allow_patterns=include or None,
+def parse_size(s: str) -> int:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([kmgt]?)(?:i?b)?", s.strip().lower())
+    if not m:
+        raise argparse.ArgumentTypeError(f"bad size {s!r} (use e.g. 500M, 50G, 1.5T, or bytes)")
+    return int(float(m[1]) * 1024 ** ("kmgt".index(m[2]) + 1 if m[2] else 0))
+
+
+def config_globs(configs: list[dict] | None, name: str | None, split: str | None) -> list[str]:
+    """Globs for a dataset-card config (and split). Raises ValueError with a user-facing message."""
+    if not configs:
+        raise ValueError("dataset card has no `configs:`; use --include instead")
+    names = [c.get("config_name") for c in configs]
+    if name is None:
+        name = next((c["config_name"] for c in configs if c.get("default")), None) \
+            or ("default" if "default" in names else names[0] if len(names) == 1 else None)
+        if name is None:
+            raise ValueError(f"no default config; pass --config (available: {', '.join(map(str, names))})")
+    cfg = next((c for c in configs if c.get("config_name") == name), None)
+    if cfg is None:
+        raise ValueError(f"unknown config {name!r} (available: {', '.join(map(str, names))})")
+    df = cfg.get("data_files") or []
+    if isinstance(df, str):
+        df = [df]
+    by_split: dict[str, list[str]] = {}
+    for d in df:
+        sp, path = ("train", d) if isinstance(d, str) else (d["split"], d["path"])
+        by_split.setdefault(sp, []).extend([path] if isinstance(path, str) else path)
+    if split is None:
+        return [g for gs in by_split.values() for g in gs]
+    if split not in by_split:
+        raise ValueError(f"unknown split {split!r} in config {name!r} (available: {', '.join(by_split)})")
+    return by_split[split]
+
+
+def card_configs(repo_id, repo_type, sha) -> list[dict] | None:
+    # DatasetCard.load has no revision arg: fetch README.md at the resolved commit
+    req = urllib.request.Request(hf_hub_url(repo_id, "README.md", repo_type=repo_type, revision=sha))
+    if token := get_token():
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return DatasetCard(r.read().decode()).data.to_dict().get("configs")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:  # no README.md: config_globs reports "no configs"
+            return None
+        raise
+
+
+def limit_files(sibs, max_files: int | None, max_size: int | None) -> list:
+    """Take files in path order until the next one would exceed max_files / max_size."""
+    out, total = [], 0
+    for s in sorted(sibs, key=lambda s: s.rfilename):
+        if (max_files is not None and len(out) + 1 > max_files) or (max_size is not None and total + s.size > max_size):
+            break
+        out.append(s)
+        total += s.size
+    return out
+
+
+def build_entries(info, repo_id, repo_type, revision, include, exclude, out: Path | None,
+                  only=None, max_files=None, max_size=None) -> list[Entry]:
+    sibs = info.siblings or []
+    if only:  # shortcut: fnmatch `*` also matches `/`, slightly broader than HF's fsspec globs
+        sibs = filter_repo_objects(sibs, allow_patterns=only, key=lambda s: s.rfilename)
+    sibs = list(filter_repo_objects(sibs, allow_patterns=include or None,
                                     ignore_patterns=exclude or None, key=lambda s: s.rfilename))
+    if max_files is not None or max_size is not None:
+        sibs = limit_files(sibs, max_files, max_size)
     if out:
         base = None
     else:
@@ -168,11 +233,21 @@ def get(a) -> int:
         print(f"error: aria2c not found on PATH. Install it: {hint}", file=sys.stderr)
         return 2
     out = Path(a.out).expanduser().resolve() if a.out else None
+    if (a.config or a.split) and a.type == "model":
+        print("error: --config/--split apply to datasets only", file=sys.stderr)
+        return 1
     try:
         info = HfApi().repo_info(a.repo_id, repo_type=a.type, revision=a.revision, files_metadata=True)
     except (HfHubHTTPError, RepositoryNotFoundError) as e:
         return access_error(a, e)
-    entries = build_entries(info, a.repo_id, a.type, a.revision, a.include, a.exclude, out)
+    only = None
+    if a.config or a.split:
+        try:
+            only = config_globs(card_configs(a.repo_id, a.type, info.sha), a.config, a.split)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+    entries = build_entries(info, a.repo_id, a.type, a.revision, a.include, a.exclude, out, only, a.max_files, a.max_size)
     if not entries:
         print("error: no files match", file=sys.stderr)
         return 1
@@ -255,6 +330,10 @@ def main(argv=None) -> int:
     g.add_argument("--revision", default="main")
     g.add_argument("--include", action="append", default=[], metavar="GLOB")
     g.add_argument("--exclude", action="append", default=[], metavar="GLOB")
+    g.add_argument("--config", metavar="NAME", help="dataset config from the card (datasets only)")
+    g.add_argument("--split", metavar="NAME", help="only this split (default config if --config omitted)")
+    g.add_argument("--max-files", type=int, metavar="N", help="first N matched files, by path")
+    g.add_argument("--max-size", type=parse_size, metavar="SIZE", help="matched files by path up to SIZE total (500M, 50G, 1.5T)")
     g.add_argument("--out", metavar="DIR")
     g.add_argument("-x", type=int, help="connections per file (auto if omitted)")
     g.add_argument("-j", type=int, help="concurrent files (auto if omitted)")

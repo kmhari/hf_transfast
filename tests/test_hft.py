@@ -1,3 +1,4 @@
+import argparse
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -5,7 +6,7 @@ from types import SimpleNamespace as NS
 import pytest
 from huggingface_hub import HfApi, constants, snapshot_download
 
-from hft.cli import MB, build_entries, main, tune
+from hft.cli import MB, build_entries, config_globs, limit_files, main, parse_size, tune
 
 
 def test_tune():
@@ -43,6 +44,53 @@ def test_filters_and_out(tmp_path):
     assert [e.path for e in es] == ["data/x.parquet"] and es[0].final == tmp_path / "data/x.parquet"
     es = build_entries(_info(), "org/name", "dataset", "main", [], ["*.md"], tmp_path)
     assert [e.path for e in es] == ["data/x.parquet"]
+
+
+CFGS = [{"config_name": "a", "data_files": [{"split": "train", "path": "a/t-*"}, {"split": "validation", "path": ["a/v1-*", "a/v2-*"]}]},
+        {"config_name": "b", "default": True, "data_files": ["b/x-*"]},
+        {"config_name": "c", "data_files": "c/*"}]
+
+
+def test_config_globs():
+    assert config_globs(CFGS, "a", None) == ["a/t-*", "a/v1-*", "a/v2-*"]
+    assert config_globs(CFGS, "a", "validation") == ["a/v1-*", "a/v2-*"]
+    assert config_globs(CFGS, "c", None) == ["c/*"]                      # plain str -> train
+    assert config_globs(CFGS, None, "train") == ["b/x-*"]                # default: true
+    assert config_globs([{"config_name": "default", "data_files": "d"}, CFGS[0]], None, None) == ["d"]
+    assert config_globs(CFGS[:1], None, "train") == ["a/t-*"]            # the only config
+    with pytest.raises(ValueError, match="available: a, b, c"):
+        config_globs(CFGS, "zz", None)
+    with pytest.raises(ValueError, match="available: train, validation"):
+        config_globs(CFGS, "a", "test")
+    with pytest.raises(ValueError, match="no default config"):
+        config_globs(CFGS[::2], None, "train")
+    with pytest.raises(ValueError, match="--include"):
+        config_globs(None, "a", None)
+
+
+def test_parse_size():
+    assert parse_size("500M") == 500 * MB and parse_size("1.5t") == int(1.5 * 1024**4)
+    assert parse_size("50GiB") == 50 * 1024**3 and parse_size("2kb") == 2048 and parse_size("123") == 123
+    for bad in ["", "G", "5X", "-1", "1.2.3"]:
+        with pytest.raises(argparse.ArgumentTypeError):
+            parse_size(bad)
+
+
+def test_limit_files():
+    ss = [NS(rfilename=n, size=z) for n, z in [("c", 1), ("a", 5), ("b", 5), ("d", 1)]]
+    names = lambda r: [s.rfilename for s in r]
+    assert names(limit_files(ss, 2, None)) == ["a", "b"]
+    assert names(limit_files(ss, None, 10)) == ["a", "b"]
+    assert names(limit_files(ss, None, 9)) == ["a"]                    # stops at first exceeding, even if "c" would fit
+    assert names(limit_files(ss, 3, 100)) == ["a", "b", "c"]
+    assert limit_files(ss, None, 4) == [] and limit_files(ss, 0, None) == []
+    assert [e.path for e in build_entries(_info(), "o/n", "dataset", "main", [], [], None, ["data/*"])] == ["data/x.parquet"]
+    assert build_entries(_info(), "o/n", "dataset", "main", ["*.md"], [], None, ["data/*"]) == []  # intersection
+    assert [e.path for e in build_entries(_info(), "o/n", "dataset", "main", [], [], None, max_files=1)] == ["README.md"]
+
+
+def test_model_rejects_config():
+    assert main(["get", "org/name", "--type", "model", "--config", "x"]) == 1
 
 
 REPO = "hf-internal-testing/librispeech_asr_dummy"
@@ -96,3 +144,14 @@ def test_verify_deletes_bad_keeps_good(online, tmp_path, monkeypatch):
     assert not blob.exists() and not Path(f"{blob}.incomplete").exists()
     assert len(list((repo / "blobs").iterdir())) == 2 and not (repo / "refs").exists()  # good files kept, no ref
     assert main(["get", REPO, "--verify"]) == 0 and blob.exists() and (repo / "refs/main").exists()
+
+
+@pytest.mark.network
+def test_config_split_and_max_files(online, tmp_path, capsys):
+    assert main(["get", REPO, "--config", "clean", "--split", "validation", "--out", str(tmp_path)]) == 0
+    assert [str(f.relative_to(tmp_path)) for f in tmp_path.rglob("*.parquet")] == ["clean/validation-00000-of-00001.parquet"]
+    capsys.readouterr()
+    assert main(["get", REPO, "--max-files", "1", "--dry-run"]) == 0
+    assert "files: 1 " in capsys.readouterr().err
+    assert main(["get", REPO, "--config", "nope", "--dry-run"]) == 1
+    assert "available: clean)" in capsys.readouterr().err
