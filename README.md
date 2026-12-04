@@ -5,7 +5,11 @@ Fast Hugging Face dataset/model downloads by driving `aria2c` (multi-connection,
 ## Install
 
     brew install aria2        # or: apt install aria2
-    uv tool install .         # installs the `hft` command
+    uv tool install git+https://github.com/kmhari/hf_transfast   # installs the `hft` command
+
+Or without uv: `pipx install git+https://github.com/kmhari/hf_transfast`.
+One-off run, no install: `uvx --from git+https://github.com/kmhari/hf_transfast hft get ...`.
+Upgrade: `uv tool upgrade hft`. Needs Python 3.13+ (uv fetches it if missing).
 
 ## Usage
 
