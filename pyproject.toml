@@ -1,0 +1,27 @@
+[project]
+name = "hft"
+version = "0.1.0"
+description = "Fast Hugging Face repo downloads via aria2c"
+readme = "README.md"
+authors = [
+    { name = "hari", email = "kmhari@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "huggingface-hub>=2.5.0",
+]
+
+[project.scripts]
+hft = "hft.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.28,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+markers = ["network: needs internet + aria2c"]
