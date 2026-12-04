@@ -1,15 +1,22 @@
 [project]
-name = "hft"
+name = "hf-transfast"
 version = "0.1.0"
 description = "Fast Hugging Face repo downloads via aria2c"
 readme = "README.md"
 authors = [
     { name = "hari", email = "kmhari@users.noreply.github.com" }
 ]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["huggingface", "aria2", "download", "datasets"]
 requires-python = ">=3.13"
 dependencies = [
     "huggingface-hub>=2.5.0",
+    "tqdm>=4.70.1",
 ]
+
+[project.urls]
+Repository = "https://github.com/kmhari/hf_transfast"
 
 [project.scripts]
 hft = "hft.cli:main"
@@ -17,6 +24,9 @@ hft = "hft.cli:main"
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "hft"
 
 [dependency-groups]
 dev = [

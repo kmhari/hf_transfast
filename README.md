@@ -4,12 +4,12 @@ Fast Hugging Face dataset/model downloads by driving `aria2c` (multi-connection,
 
 ## Install
 
-    brew install aria2        # or: apt install aria2
-    uv tool install git+https://github.com/kmhari/hf_transfast   # installs the `hft` command
+    brew install aria2            # or: apt install aria2
+    uv tool install hf-transfast  # installs the `hft` command
 
-Or without uv: `pipx install git+https://github.com/kmhari/hf_transfast`.
-One-off run, no install: `uvx --from git+https://github.com/kmhari/hf_transfast hft get ...`.
-Upgrade: `uv tool upgrade hft`. Needs Python 3.13+ (uv fetches it if missing).
+Or `pipx install hf-transfast`. Latest from GitHub: `uv tool install git+https://github.com/kmhari/hf_transfast`.
+One-off run, no install: `uvx --from hf-transfast hft get ...`. Upgrade: `uv tool upgrade hf-transfast`.
+Needs Python 3.13+ (uv fetches it if missing).
 
 ## Usage
 
@@ -37,3 +37,7 @@ are skipped, partial ones continue where they stopped. Only after size (and `--v
 into place and the snapshot symlinks and `refs/<revision>` written.
 
 The token is written to a 0600 aria2 input file under `.hft/` (removed on exit), not to the command line.
+
+## License
+
+MIT
